@@ -1,0 +1,108 @@
+# Proposed by AI Engineering Manager (MD-3). Its job names are the CI checks the platform's
+# quality gates wait for; keep this line in step with them if you rename or remove a job.
+# aiem-checks: Analyze and test; Android integration tests; iOS build (no code signing)
+name: Flutter CI (AI Engineering Manager)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aiem-flutter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Analyze and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - name: Unit and widget tests
+        run: |
+          if [ -d test ]; then flutter test; else echo "No test/ folder: nothing to run."; fi
+
+  android:
+    name: Android integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Free disk space (the emulator image needs several GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/share/powershell
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build the debug APK
+        run: flutter build apk --debug
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-debug-${{ github.sha }}
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 14
+          if-no-files-found: error
+      - name: Look for integration tests
+        id: it
+        run: |
+          if [ -d integration_test ]; then echo "found=true" >> "$GITHUB_OUTPUT"
+          else echo "found=false" >> "$GITHUB_OUTPUT"; echo "::notice::No integration_test/ folder: the emulator was not started."; fi
+      - name: Enable KVM for the emulator
+        if: steps.it.outputs.found == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Integration tests on an Android emulator
+        if: steps.it.outputs.found == 'true'
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: flutter test integration_test
+
+  ios:
+    name: iOS build (no code signing)
+    # macOS runners cost ten times the minutes of Linux ones. Remove this job (and its name from
+    # the aiem-checks line above) to stop building for iOS.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build for iOS devices, without code signing
+        run: flutter build ios --release --no-codesign
+      - name: Package Runner.app
+        run: cd build/ios/iphoneos && zip -qry "$GITHUB_WORKSPACE/Runner-unsigned.zip" Runner.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-unsigned-${{ github.sha }}
+          path: Runner-unsigned.zip
+          retention-days: 14
+          if-no-files-found: error
